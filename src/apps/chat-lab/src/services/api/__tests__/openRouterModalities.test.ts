@@ -50,18 +50,14 @@ describe('getModalitiesForOpenRouterModel', () => {
     expect(getModalitiesForOpenRouterModel('any-id')).toBeUndefined();
   });
 
-  it('returns text then image for auto-router', () => {
-    expect(getModalitiesForOpenRouterModel('auto-router')).toEqual([
-      'text',
-      'image',
-    ]);
+  it('omits modalities for auto-router', () => {
+    expect(getModalitiesForOpenRouterModel('auto-router')).toBeUndefined();
+    expect(getModelConfig).not.toHaveBeenCalled();
   });
 
-  it('returns text then image for openrouter/auto', () => {
-    expect(getModalitiesForOpenRouterModel('openrouter/auto')).toEqual([
-      'text',
-      'image',
-    ]);
+  it('omits modalities for openrouter/auto', () => {
+    expect(getModalitiesForOpenRouterModel('openrouter/auto')).toBeUndefined();
+    expect(getModelConfig).not.toHaveBeenCalled();
   });
 
   it('returns text then image when both modalities are declared', () => {
