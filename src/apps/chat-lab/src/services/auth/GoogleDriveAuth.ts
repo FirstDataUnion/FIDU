@@ -1007,11 +1007,11 @@ export class GoogleDriveAuthService {
       throw error;
     }
 
+    // The backend fetches this user's refresh token from the identity vault
+    // using the FIDU bearer token the auth interceptor attaches.
     const response = await this.client.post(
       `/api/oauth/refresh-token?env=${environment}`,
-      {
-        refresh_token: this.tokens!.refreshToken,
-      }
+      {}
     );
 
     if (response.status === 200) {

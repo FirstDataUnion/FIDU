@@ -10,7 +10,9 @@ RED='\033[0;31m'
 NC='\033[0m'
 
 # Parse command line arguments
-ENVIRONMENT=${1:-dev}  # Default to dev if no argument provided
+# Only prod remains. The dev deployment was shut down in Dec 2026 (security incident);
+# do not bring it back without OpenBao AppRole tokens and the same sandboxing as prod.
+ENVIRONMENT=${1:-}
 SERVER_ADDR=$2        # Server address as second argument
 
 # Validate environment argument
@@ -24,23 +26,13 @@ case $ENVIRONMENT in
         SERVER_ADDR=${SERVER_ADDR:-"chatlab.firstdataunion.org"}
         ENV_FILE=".env.production"
         ;;
-    "dev"|"development")
-        ENVIRONMENT="dev"
-        DEPLOY_PATH="/usr/local/bin/fidu-chat-lab-dev"
-        PORT=8119
-        SERVICE_NAME="fidu-chat-lab-dev"
-        DOMAIN="dev.chatlab.firstdataunion.org"
-        SERVER_ADDR=${SERVER_ADDR:-"dev.chatlab.firstdataunion.org"}
-        ENV_FILE=".env.development"
-        ;;
     *)
         echo -e "${RED}❌ Invalid environment: $ENVIRONMENT${NC}"
-        echo "Usage: $0 [prod|dev] [server_addr]"
+        echo "Usage: $0 prod [server_addr]"
         echo "  prod         - Deploy to production environment"
-        echo "  dev          - Deploy to development environment"
         echo "  server_addr  - Address of the deployment server (optional)"
         echo ""
-        echo "Example: $0 dev dev.chatlab.firstdataunion.org"
+        echo "The dev target was removed in Dec 2026; see the comment at the top of this script."
         exit 1
         ;;
 esac
@@ -198,7 +190,6 @@ echo -e "${BLUE}📄 Copying requirements.txt...${NC}"
 cp requirements.txt "$LOCAL_BUILD_DIR/"
 
 # Create systemd service file
-if [ "$ENVIRONMENT" = "prod" ]; then
     cat > "$LOCAL_BUILD_DIR/${SERVICE_NAME}.service" << EOF
 [Unit]
 Description=FIDU Chat Lab (${ENVIRONMENT})
@@ -233,41 +224,7 @@ PrivateDevices=true
 [Install]
 WantedBy=multi-user.target
 EOF
-else
-    cat > "$LOCAL_BUILD_DIR/${SERVICE_NAME}.service" << EOF
-[Unit]
-Description=FIDU Chat Lab (${ENVIRONMENT})
-After=network.target
-[Service]
-Type=simple
-User=fidu-chat-lab-${ENVIRONMENT}
-Group=fidu-chat-lab-${ENVIRONMENT}
-WorkingDirectory=${DEPLOY_PATH}
-ExecStart=${DEPLOY_PATH}/start.sh
-Restart=always
-RestartSec=5
-Environment=PORT=${PORT}
-Environment=ENVIRONMENT=${ENVIRONMENT}
-EnvironmentFile=${DEPLOY_PATH}/.env
-# Security settings
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=${DEPLOY_PATH}
-# Keep other services' secrets out of this process's view, so a bug that lets a caller read
-# files (as the Dec 2026 path traversal did) cannot reach them. A leading - skips a missing path.
-InaccessiblePaths=-/run/openbao-agent-gateway -/run/openbao-agent-identity -/etc/openbao-agent
-InaccessiblePaths=-/usr/local/bin/fidu-gateway-prod -/usr/local/bin/fidu-gateway-dev
-InaccessiblePaths=-/usr/local/bin/fidu-prod -/usr/local/bin/fidu-dev
-ProtectProc=invisible
-PrivateDevices=true
-[Install]
-WantedBy=multi-user.target
-EOF
-fi
 # Create startup script
-if [ "$ENVIRONMENT" = "prod" ]; then
 cat > "$LOCAL_BUILD_DIR/start.sh" << EOF
 #!/bin/bash
 set -e
@@ -289,14 +246,6 @@ done
 export OPENBAO_TOKEN=\$(tr -d '\r\n' < "\$TOKEN_FILE")
 exec ${DEPLOY_PATH}/venv/bin/python ${DEPLOY_PATH}/backend/server.py
 EOF
-else
-cat > "$LOCAL_BUILD_DIR/start.sh" << EOF
-#!/bin/bash
-set -e
-cd ${DEPLOY_PATH}
-exec ${DEPLOY_PATH}/venv/bin/python ${DEPLOY_PATH}/backend/server.py
-EOF
-fi
 chmod +x "$LOCAL_BUILD_DIR/start.sh"
 
 # Create installation script for the server

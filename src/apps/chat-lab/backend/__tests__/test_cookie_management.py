@@ -196,45 +196,6 @@ class TestOAuthEndpoints:
                 # Refresh tokens are stored in the identity service vault, not cookies
                 assert "set-cookie" not in response.headers
 
-    def test_oauth_refresh_token_endpoint(self):
-        """Test OAuth token refresh with refresh token supplied in request body."""
-        # Mock the OpenBao secrets loading and set global variable
-        with patch("server.load_chatlab_secrets_from_openbao") as mock_openbao:
-            mock_secrets = Mock()
-            mock_secrets.google_client_id = "test_client_id"
-            mock_secrets.google_client_secret = "test_client_secret"
-            mock_openbao.return_value = mock_secrets
-
-            # Set the global variable
-            import server
-
-            server.chatlab_secrets = mock_secrets
-
-            client = TestClient(app)
-
-            with patch("server.httpx.AsyncClient") as mock_client:
-                mock_response = Mock()
-                mock_response.is_success = True
-                mock_response.json.return_value = {
-                    "access_token": "new_access_token",
-                    "expires_in": 3600,
-                }
-
-                mock_client.return_value.__aenter__.return_value.post.return_value = (
-                    mock_response
-                )
-
-                response = client.post(
-                    "/fidu-chat-lab/api/oauth/refresh-token",
-                    headers={"Authorization": "Bearer test_token"},
-                    json={"refresh_token": "original_refresh_token"},
-                )
-
-                assert response.status_code == 200
-                data = response.json()
-                assert "access_token" in data
-                assert "expires_in" in data
-
 
 class TestFiduAuthEndpoints:
     """Test FIDU authentication cookie endpoints."""
@@ -466,23 +427,6 @@ class TestErrorHandling:
 
             assert exc_info.value.status_code == 500
             assert "Failed to encrypt refresh token" in str(exc_info.value.detail)
-
-    def test_missing_refresh_token_error_handling(self):
-        """Test handling of a missing refresh token in the request body."""
-        client = TestClient(app)
-
-        # Empty body (no refresh_token from identity service vault)
-        response = client.post("/fidu-chat-lab/api/oauth/refresh-token")
-        assert response.status_code == 401
-        assert "No refresh token provided" in response.json()["detail"]
-
-        # Explicit empty body should also return 401
-        response = client.post(
-            "/fidu-chat-lab/api/oauth/refresh-token",
-            json={},
-        )
-        assert response.status_code == 401
-        assert "No refresh token provided" in response.json()["detail"]
 
 
 if __name__ == "__main__":

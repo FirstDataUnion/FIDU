@@ -829,129 +829,146 @@ async def exchange_oauth_code(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+def bearer_token_from_request(request: Request) -> str:
+    """Return the FIDU bearer token from the Authorization header, or ""."""
+    header = request.headers.get("Authorization", "")
+    if not header.lower().startswith("bearer "):
+        return ""
+    return header[7:].strip()
+
+
+async def fetch_google_integration_from_vault(auth_token: str) -> dict:
+    """Fetch the signed-in user's Google integration from the identity vault.
+
+    Identity resolves the user from the FIDU token, so a caller can only ever
+    get their own refresh token.
+    """
+    async with httpx.AsyncClient() as client:
+        response = await client.get(
+            f"{identity_service_url}/user/integrations/google/token",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            timeout=30.0,
+        )
+
+    if response.status_code == 401:
+        raise IdentityServiceUnauthorizedError(
+            "Authentication to identity service failed while fetching Google integration"
+        )
+    if response.status_code == 404:
+        raise HTTPException(status_code=404, detail="Google Drive is not connected")
+    if not response.is_success:
+        raise HTTPException(
+            status_code=502,
+            detail="Failed to fetch Google integration from identity service",
+        )
+
+    body = response.json()
+    token = body.get("token") if isinstance(body, dict) else None
+    if not isinstance(token, dict) or not token.get("refresh_token"):
+        raise HTTPException(
+            status_code=502,
+            detail="Identity service returned no Google refresh token",
+        )
+    return token
+
+
 @app.post(f"{BASE_PATH}/api/oauth/refresh-token")
-# pylint: disable=too-many-locals
-# pylint: disable=too-many-branches
-# pylint: disable=too-many-statements
+# pylint: disable=too-many-return-statements
 async def refresh_oauth_token(request: Request):
     """
-    Refresh an OAuth access token (server-side only).
+    Refresh the signed-in user's Google access token (server-side only).
 
-    This keeps the client secret secure on the server. The refresh token is
-    supplied by the client after retrieval from the identity service vault.
+    Requires the user's FIDU access token (Authorization: Bearer ...). The
+    Google refresh token is fetched from the identity service vault for that
+    user; any refresh token in the request body is ignored, so this endpoint
+    cannot be used to exchange someone else's (or a stolen) refresh token.
 
     Query params:
         - env: Environment identifier (dev, prod, local)
 
-    Request body:
-        - refresh_token: Google refresh token from the identity service vault
-
     Returns:
         - access_token: New Google access token
         - expires_in: Token expiration time in seconds
-        - refresh_token: New refresh token (only when Google rotates tokens)
     """
-    try:
-        # Get environment from query params
-        environment = request.query_params.get("env", "prod")
+    environment = request.query_params.get("env", "prod")
+    # Legacy cookie name, cleared when Google reports the grant revoked
+    cookie_name = (
+        f"google_refresh_token{'_' + environment if environment != 'prod' else ''}"
+    )
 
-        try:
-            data = await request.json()
-        except json.JSONDecodeError:
-            data = {}
-
-        if not isinstance(data, dict):
-            data = {}
-
-        refresh_token = data.get("refresh_token")
-
-        if not refresh_token:
-            raise HTTPException(
-                status_code=401,
-                detail="No refresh token provided",
-            )
-
-        # Create environment-specific cookie name for legacy cookie cleanup
-        cookie_name = (
-            f"google_refresh_token{'_' + environment if environment != 'prod' else ''}"
+    auth_token = bearer_token_from_request(request)
+    if not auth_token:
+        return JSONResponse(
+            status_code=401, content={"error": "FIDU authentication required"}
         )
 
-        if not chatlab_secrets:
-            logger.error(
-                "chatlab_secrets not loaded - OAuth configuration missing. "
-                "Check OpenBao connection and secret configuration."
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="OAuth not configured on server: secrets not loaded. "
-                "Please contact support.",
-            )
+    if not chatlab_secrets or not chatlab_secrets.google_client_secret:
+        logger.error(
+            "Google OAuth client secret not loaded - check OpenBao connection "
+            "and secret configuration."
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="OAuth not configured on server: Google client secret "
+            "missing. Please contact support.",
+        )
 
-        if not chatlab_secrets.google_client_secret:
-            logger.error(
-                "Google OAuth client secret not found in chatlab_secrets. "
-                "Missing google_client_secret in OpenBao configuration."
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="OAuth not configured on server: Google client secret "
-                "missing. Please contact support.",
-            )
+    try:
+        integration = await fetch_google_integration_from_vault(auth_token)
+    except IdentityServiceUnauthorizedError:
+        return JSONResponse(
+            status_code=401, content={"error": "FIDU authentication required"}
+        )
 
-        logger.info("Refreshing OAuth access token...")
+    logger.info("Refreshing OAuth access token...")
 
-        # Refresh token using client secret (server-side only)
+    try:
         async with httpx.AsyncClient() as client:
             response = await client.post(
                 "https://oauth2.googleapis.com/token",
                 data={
                     "client_id": chatlab_secrets.google_client_id,
                     "client_secret": chatlab_secrets.google_client_secret,
-                    "refresh_token": refresh_token,
+                    "refresh_token": integration["refresh_token"],
                     "grant_type": "refresh_token",
                 },
                 timeout=30.0,
             )
+    except httpx.HTTPError as e:
+        logger.error("OAuth token refresh request failed: %s", e)
+        raise HTTPException(status_code=502, detail="Token refresh failed") from e
 
-            if not response.is_success:
-                error_text = response.text
-                logger.error("Token refresh failed: %s", error_text)
+    if not response.is_success:
+        error_text = response.text
+        logger.error("Token refresh failed: %s", error_text)
+        if "invalid_grant" in error_text or "invalid refresh_token" in error_text:
+            fastapi_response = JSONResponse(
+                status_code=401,
+                content={"error": "Refresh token expired or revoked"},
+            )
+            clear_cookie(fastapi_response, cookie_name)
+            return fastapi_response
+        raise HTTPException(status_code=502, detail="Token refresh failed")
 
-                # If refresh token is invalid/expired, clear the cookie
-                if (
-                    "invalid_grant" in error_text
-                    or "invalid refresh_token" in error_text
-                ):
-                    fastapi_response = JSONResponse(
-                        status_code=401,
-                        content={"error": "Refresh token expired or revoked"},
-                    )
-                    clear_cookie(fastapi_response, cookie_name)
-                    return fastapi_response
+    token_data = response.json()
+    logger.info("✅ OAuth token refresh successful")
 
-                raise HTTPException(
-                    status_code=response.status_code,
-                    detail=f"Token refresh failed: {error_text}",
-                )
+    rotated = token_data.get("refresh_token")
+    if rotated and rotated != integration["refresh_token"]:
+        try:
+            await store_google_integration_in_vault(
+                auth_token=auth_token,
+                refresh_token=rotated,
+                provider_email=integration.get("provider_email", ""),
+                scopes=integration.get("scopes", ""),
+            )
+        except Exception as e:  # pylint: disable=broad-exception-caught
+            logger.error("Failed to store rotated Google refresh token: %s", e)
 
-            token_data = response.json()
-
-            logger.info("✅ OAuth token refresh successful")
-
-            response_data = {
-                "access_token": token_data["access_token"],
-                "expires_in": token_data["expires_in"],
-            }
-            if token_data.get("refresh_token"):
-                response_data["refresh_token"] = token_data["refresh_token"]
-
-            return response_data
-
-    except HTTPException:
-        raise
-    except Exception as e:  # pylint: disable=broad-exception-caught
-        logger.error("OAuth token refresh failed: %s", e)
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    return {
+        "access_token": token_data["access_token"],
+        "expires_in": token_data["expires_in"],
+    }
 
 
 @app.post(f"{BASE_PATH}/api/oauth/logout")
