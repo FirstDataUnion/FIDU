@@ -1540,6 +1540,19 @@ const getErrorMessage = (
     };
   }
 
+  // OpenRouter rejected the request itself (e.g. no endpoint supports the
+  // requested modalities/params): its message says why, so show it.
+  if (
+    error instanceof OpenRouterAPIError
+    && [400, 404, 422].includes(error.status)
+    && error.message
+  ) {
+    return {
+      userMessage: `The model provider rejected this request: ${error.message}`,
+      debugInfo: { ...debugInfo, cause: 'OpenRouter request rejected' },
+    };
+  }
+
   const contextWindowOverflowDetails =
     getContextWindowOverflowDetailsFromError(error);
   if (contextWindowOverflowDetails) {

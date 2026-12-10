@@ -37,9 +37,12 @@ export function mergeOpenRouterStreamImages(
 export function getModalitiesForOpenRouterModel(
   modelId: string
 ): string[] | undefined {
-  // Auto-router may route to image-capable models; opt in to multimodal responses.
+  // Auto-router: omit modalities. Requesting ["text","image"] makes OpenRouter
+  // keep only endpoints that output both; none of the auto-router's candidates
+  // do, so it returns 404 "No endpoints found that support the requested output
+  // modalities: text, image".
   if (modelId === 'auto-router' || modelId === 'openrouter/auto') {
-    return ['text', 'image'];
+    return undefined;
   }
 
   const config = getModelConfig(modelId);
