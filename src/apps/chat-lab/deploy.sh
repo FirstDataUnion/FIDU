@@ -223,6 +223,13 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=${DEPLOY_PATH}
+# Keep other services' secrets out of this process's view, so a bug that lets a caller read
+# files (as the Dec 2026 path traversal did) cannot reach them. A leading - skips a missing path.
+InaccessiblePaths=-/run/openbao-agent-gateway -/run/openbao-agent-identity -/etc/openbao-agent
+InaccessiblePaths=-/usr/local/bin/fidu-gateway-prod -/usr/local/bin/fidu-gateway-dev
+InaccessiblePaths=-/usr/local/bin/fidu-prod -/usr/local/bin/fidu-dev
+ProtectProc=invisible
+PrivateDevices=true
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -248,6 +255,13 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=${DEPLOY_PATH}
+# Keep other services' secrets out of this process's view, so a bug that lets a caller read
+# files (as the Dec 2026 path traversal did) cannot reach them. A leading - skips a missing path.
+InaccessiblePaths=-/run/openbao-agent-gateway -/run/openbao-agent-identity -/etc/openbao-agent
+InaccessiblePaths=-/usr/local/bin/fidu-gateway-prod -/usr/local/bin/fidu-gateway-dev
+InaccessiblePaths=-/usr/local/bin/fidu-prod -/usr/local/bin/fidu-dev
+ProtectProc=invisible
+PrivateDevices=true
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -320,6 +334,8 @@ pip install -r requirements.txt
 
 # Set permissions
 chown -R fidu-chat-lab-${ENVIRONMENT}:fidu-chat-lab-${ENVIRONMENT} ${DEPLOY_PATH}
+# .env holds an OpenBao token in dev: readable by the service user only.
+if [ -f ${DEPLOY_PATH}/.env ]; then chmod 600 ${DEPLOY_PATH}/.env; fi
 chmod +x ${DEPLOY_PATH}/backend/server.py
 chmod +x ${DEPLOY_PATH}/start.sh
 
