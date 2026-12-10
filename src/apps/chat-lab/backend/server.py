@@ -629,9 +629,23 @@ async def receive_metrics(request: Request):  # pylint: disable=too-many-branche
         )
 
 
+def is_direct_local_request(request: Request) -> bool:
+    """True only for a request made on this host straight to the backend port.
+
+    nginx proxies every public request from loopback but always adds
+    X-Forwarded-For / X-Real-IP, so their presence marks a request from outside.
+    """
+    if request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip"):
+        return False
+    host = request.client.host if request.client else ""
+    return host in ("127.0.0.1", "::1")
+
+
 @app.get(f"{BASE_PATH}/api/metrics")
-async def get_metrics():
-    """Expose Prometheus-formatted metrics."""
+async def get_metrics(request: Request):
+    """Expose Prometheus-formatted metrics, to scrapers on this host only."""
+    if not is_direct_local_request(request):
+        raise HTTPException(status_code=404, detail="Not Found")
     metrics_data = generate_latest()
     return Response(content=metrics_data, media_type=CONTENT_TYPE_LATEST)
 
@@ -667,8 +681,10 @@ async def log_client_message(request: Request):
 
 
 @app.get(f"{BASE_PATH}/api/logs")
-async def get_logs():
-    """Get recent client-side logs."""
+async def get_logs(request: Request):
+    """Get recent client-side logs, from this host only: they hold every user's log data."""
+    if not is_direct_local_request(request):
+        raise HTTPException(status_code=404, detail="Not Found")
     return {
         "logs": client_logs[-50:],
         "environment": ENVIRONMENT,
@@ -1596,12 +1612,37 @@ async def serve_chat_lab_root():
     return FileResponse(index_file)
 
 
+def resolve_static_file(path: str) -> Optional[Path]:
+    """Return the file inside DIST_DIR that `path` names, or None.
+
+    `path` comes straight from the URL, already percent-decoded, so it can be
+    absolute ("/etc/passwd" from "%2Fetc%2Fpasswd") or climb out with "..".
+    Joining an absolute path onto DIST_DIR discards DIST_DIR, so both are
+    refused outright, and the resolved result (symlinks followed) must still
+    sit inside DIST_DIR.
+    """
+    if not path or "\x00" in path or "\\" in path:
+        return None
+    if path.startswith("/") or any(part == ".." for part in path.split("/")):
+        return None
+    dist_root = DIST_DIR.resolve()
+    try:
+        candidate = (dist_root / path).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if candidate != dist_root and dist_root not in candidate.parents:
+        return None
+    if not candidate.is_file():
+        return None
+    return candidate
+
+
 @app.get(f"{BASE_PATH}/{{path:path}}")
 async def serve_chat_lab_path(path: str):
     """Serve the FIDU Chat Lab React app for client-side routing."""
-    # Check if the path is for a static asset
-    static_file_path = DIST_DIR / path
-    if static_file_path.exists() and static_file_path.is_file():
+    # Serve a built static asset only when the path names a file inside DIST_DIR.
+    static_file_path = resolve_static_file(path)
+    if static_file_path is not None:
         return FileResponse(static_file_path)
 
     # For all other paths, serve the React app's index.html for client-side routing
