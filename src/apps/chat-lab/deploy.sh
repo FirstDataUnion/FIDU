@@ -40,8 +40,6 @@ esac
 SERVER_USER="root"
 SSH_KEY_PATH=""  # Path to your private SSH key (e.g., ~/.ssh/id_rsa) - Leave empty to use ssh-agent
 LOCAL_BUILD_DIR="./build-deploy-${ENVIRONMENT}"
-LOCAL_BACKUP_TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-LOCAL_BACKUP_DIR="./backup/$ENVIRONMENT/$LOCAL_BACKUP_TIMESTAMP"
 
 # Capitalize first letter of environment name
 ENVIRONMENT_CAPITALIZED=$(echo "$ENVIRONMENT" | sed 's/^./\U&/')
@@ -52,7 +50,6 @@ echo -e "${BLUE}Port: ${PORT}${NC}"
 echo -e "${BLUE}Service: ${SERVICE_NAME}${NC}"
 echo -e "${BLUE}Domain: ${DOMAIN}${NC}"
 echo -e "${BLUE}Env File: ${ENV_FILE}${NC}"
-echo -e "${BLUE}Backup Dir: ${LOCAL_BACKUP_DIR}${NC}"
 echo ""
 
 # Function to check if command exists
@@ -471,20 +468,15 @@ $SSH_CMD "$SERVER_USER@$SERVER_ADDR" "mkdir -p $DEPLOY_PATH"
 echo -e "${YELLOW}🛑 Stopping existing service (if running)...${NC}"
 $SSH_CMD "$SERVER_USER@$SERVER_ADDR" "systemctl stop ${SERVICE_NAME} 2>/dev/null || true"
 
-# Create backup
-mkdir -p "$LOCAL_BACKUP_DIR"
+# The server's deploy directory is deliberately NOT copied to this machine.
+# It holds .env files and can hold database files. To roll back, redeploy the
+# previous commit.
+
 if [[ "$SSH_KEY_PATH" == ~* ]]; then
     EXPANDED_SSH_KEY_PATH="${SSH_KEY_PATH/#\~/$HOME}"
 else
     EXPANDED_SSH_KEY_PATH="$SSH_KEY_PATH"
 fi
-echo -e "${YELLOW}🗄️ Copying backup to local directory...${NC}"
-if [ -n "$SSH_KEY_PATH" ] && [ -f "$EXPANDED_SSH_KEY_PATH" ]; then
-    rsync -avz --progress -e "ssh -i \"$EXPANDED_SSH_KEY_PATH\"" "$SERVER_USER@$SERVER_ADDR:$DEPLOY_PATH/" "$LOCAL_BACKUP_DIR/"
-else
-    rsync -avz --progress "$SERVER_USER@$SERVER_ADDR:$DEPLOY_PATH/" "$LOCAL_BACKUP_DIR/"
-fi
-
 # Upload files
 echo -e "${YELLOW}📤 Uploading files...${NC}"
 if [ -n "$SSH_KEY_PATH" ] && [ -f "$EXPANDED_SSH_KEY_PATH" ]; then
@@ -541,9 +533,5 @@ echo "  - Set up monitoring and log rotation"
 echo -e "${YELLOW}🧹 Cleaning up local build directory...${NC}"
 rm -rf "$LOCAL_BUILD_DIR"
 rm -f .env  # Remove the copied .env file
-
-echo -e "${YELLOW}🗄️ Server backed up prior to deployment to: ${LOCAL_BACKUP_DIR}${NC}"
-echo -e "If you need to rollback, you can restore from this backup."
-echo -e "Delete the backup directory after you've confirmed the deployment is working: rm -r ${LOCAL_BACKUP_DIR}"
 
 echo -e "${GREEN}✅ Done!${NC}"
